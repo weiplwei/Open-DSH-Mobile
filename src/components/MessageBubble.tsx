@@ -17,7 +17,7 @@ function blockText(block: Record<string, unknown>): string {
   return typeof block.text === 'string' ? block.text : '';
 }
 
-function ImageBlock({ block, sessionId }: { block: Record<string, unknown>; sessionId: string }) {
+function ImageBlock({ block, sessionId, enabled }: { block: Record<string, unknown>; sessionId: string; enabled: boolean }) {
   const attachment = block.attachment && typeof block.attachment === 'object' ? block.attachment as Record<string, unknown> : undefined;
   const attachmentId = typeof block.attachmentId === 'string' ? block.attachmentId : typeof attachment?.attachmentId === 'string' ? attachment.attachmentId : undefined;
   return (
@@ -27,6 +27,7 @@ function ImageBlock({ block, sessionId }: { block: Record<string, unknown>; sess
       inlineData={typeof block.data === 'string' ? block.data : undefined}
       mediaType={typeof block.mediaType === 'string' ? block.mediaType : undefined}
       name={typeof block.name === 'string' ? block.name : undefined}
+      enabled={enabled}
     />
   );
 }
@@ -37,12 +38,14 @@ export const MessageBubble = memo(function MessageBubble({
   parentSessionId,
   subagentMode,
   hasTurnProcess = false,
+  mediaActive = true,
 }: {
   message: ChatMessage;
   sessionId: string;
   parentSessionId?: string;
   subagentMode?: 'one-shot' | 'continuable';
   hasTurnProcess?: boolean;
+  mediaActive?: boolean;
 }) {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
@@ -97,12 +100,12 @@ export const MessageBubble = memo(function MessageBubble({
         <View style={styles.userRow}>
           <Pressable onLongPress={copy} style={styles.userBubble}>
             {hasStructuredBlocks ? blocks.map((block, index) => {
-              if (block.type === 'image') return <ImageBlock key={index} block={block} sessionId={sessionId} />;
+              if (block.type === 'image') return <ImageBlock key={index} block={block} sessionId={sessionId} enabled={mediaActive} />;
               const text = blockText(block);
               return text ? <Text key={index} selectable style={styles.userText}>{text}</Text> : null;
             }) : <Text selectable style={styles.userText}>{fallback}</Text>}
             {Array.isArray(message.images) && message.images.map((image, index) => (
-              <ImageBlock key={index} block={image} sessionId={sessionId} />
+              <ImageBlock key={index} block={image} sessionId={sessionId} enabled={mediaActive} />
             ))}
           </Pressable>
         </View>
@@ -135,12 +138,12 @@ export const MessageBubble = memo(function MessageBubble({
             }
             return <ToolCard key={block.callId || index} block={block} />;
           }
-          if (block.type === 'image') return <ImageBlock key={index} block={block} sessionId={sessionId} />;
+          if (block.type === 'image') return <ImageBlock key={index} block={block} sessionId={sessionId} enabled={mediaActive} />;
           const text = blockText(block);
           return text ? <View key={index} style={styles.blockText}><Markdown sessionId={sessionId}>{text}</Markdown></View> : null;
         }) : <Markdown sessionId={sessionId}>{fallback}</Markdown>}
         {Array.isArray(message.images) && message.images.map((image, index) => (
-          <ImageBlock key={index} block={image} sessionId={sessionId} />
+          <ImageBlock key={index} block={image} sessionId={sessionId} enabled={mediaActive} />
         ))}
       </View>
       {!!message.error && (

@@ -66,6 +66,7 @@ import {
   visibleChatMessages,
   type LiveStepsState,
 } from '@/lib/chat-state';
+import { readChatCache, updateChatCache } from '@/lib/chat-cache';
 import { formatElapsedDuration } from '@/lib/chat-format';
 import {
   DEFAULT_PERMISSION_PRESETS,
@@ -105,7 +106,7 @@ export default function ChatScreen() {
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
 
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [messages, setMessages] = useState<ChatMessage[]>(() => readChatCache(sessionId)?.messages ?? []);
   const [session, setSession] = useState<SessionItem | null>(null);
   const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
   const [selection, setSelection] = useState<ModelSelection | null>(null);
@@ -129,8 +130,8 @@ export default function ChatScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
-  const [hasMore, setHasMore] = useState(false);
-  const [oldestSeq, setOldestSeq] = useState<number | undefined>();
+  const [hasMore, setHasMore] = useState<boolean>(() => readChatCache(sessionId)?.hasMore === true);
+  const [oldestSeq, setOldestSeq] = useState<number | undefined>(() => readChatCache(sessionId)?.oldestSeq);
   const [sending, setSending] = useState(false);
   const [uploadingDoc, setUploadingDoc] = useState('');
   const [exportingLog, setExportingLog] = useState(false);
@@ -155,7 +156,14 @@ export default function ChatScreen() {
   const listRef = useRef<FlatList<ChatMessage>>(null);
   const nearBottom = useRef(true);
   const requestGeneration = useRef(0);
-  const streamCursor = useRef(0);
+  const streamCursor = useRef(readChatCache(sessionId)?.lastSeq ?? 0);
+
+  // Rows inside the viewport (and one screenful of margin, via windowSize) may
+  // fetch their picture bytes; everything else keeps a dims-sized placeholder.
+  const [visibleKeys, setVisibleKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const onViewableItemsChanged = useCallback(({ viewableItems }: { viewableItems: { key?: string | number | null }[] }) => {
+    setVisibleKeys(new Set(viewableItems.map((item) => String(item.key))));
+  }, []);
   const sessionsRev = useRef('');
 
   const resolvedTitle = session?.title || params.title || '会话';
@@ -223,6 +231,11 @@ export default function ChatScreen() {
         setHasMore(messageResponse.hasMore === true);
         setOldestSeq(messageResponse.oldestSeq ?? incoming[0]?.seq);
       }
+      updateChatCache(sessionId, {
+        messages: mergedSnapshot,
+        lastSeq: streamCursor.current,
+        ...(mergeKind === 'replace' ? { hasMore: messageResponse.hasMore === true, oldestSeq: messageResponse.oldestSeq ?? incoming[0]?.seq } : {}),
+      });
 
       if (sessionResponse) {
         setSession(sessionResponse);
@@ -259,7 +272,7 @@ export default function ChatScreen() {
   }, [client, isSubagent, parentSessionId, sessionId, subagentMode]);
 
   useEffect(() => {
-    const initial = setTimeout(() => { void load('replace', true); }, 0);
+    const initial = setTimeout(() => { void load(readChatCache(sessionId) ? 'incremental' : 'replace', true); }, 0);
     const timer = setInterval(() => {
       if (AppState.currentState === 'active') void load('incremental', false);
     }, 15_000);
@@ -268,7 +281,7 @@ export default function ChatScreen() {
       clearInterval(timer);
       requestGeneration.current += 1;
     };
-  }, [load]);
+  }, [load, sessionId]);
 
   useEffect(() => {
     if (!client || !sessionId || loading) return;
@@ -513,9 +526,15 @@ export default function ChatScreen() {
         beforeSeq: oldestSeq,
         ...(isSubagent ? { parentSessionId, mode: subagentMode } : {}),
       });
-      setMessages((current) => mergeMessages(current, response.items || [], 'prepend'));
+      let merged: ChatMessage[] = [];
+      setMessages((current) => {
+        merged = mergeMessages(current, response.items || [], 'prepend');
+        return merged;
+      });
       setHasMore(response.hasMore === true);
-      setOldestSeq(response.oldestSeq ?? response.items?.[0]?.seq ?? oldestSeq);
+      const nextOldest = response.oldestSeq ?? response.items?.[0]?.seq ?? oldestSeq;
+      setOldestSeq(nextOldest);
+      updateChatCache(sessionId, { messages: merged, hasMore: response.hasMore === true, oldestSeq: nextOldest });
     } catch (cause) {
       Alert.alert('无法加载更早的消息', cause instanceof Error ? cause.message : '请稍后重试');
     } finally {
@@ -865,15 +884,21 @@ export default function ChatScreen() {
             ref={listRef}
             data={visibleMessages}
             keyExtractor={messageKey}
-            renderItem={({ item }) => (
+            renderItem={({ item, index }) => (
               <MessageBubble
                 message={item}
                 sessionId={sessionId}
                 parentSessionId={parentSessionId}
                 subagentMode={subagentMode}
+                mediaActive={visibleKeys.has(messageKey(item, index))}
                 hasTurnProcess={typeof item.turn === 'number' && turnsWithProcess.has(item.turn)}
               />
             )}
+            initialNumToRender={12}
+            maxToRenderPerBatch={12}
+            windowSize={7}
+            viewabilityConfig={{ itemVisiblePercentThreshold: 5 }}
+            onViewableItemsChanged={onViewableItemsChanged}
             contentContainerStyle={[styles.messages, visibleMessages.length === 0 && styles.emptyMessages]}
             refreshControl={(
               <RefreshControl

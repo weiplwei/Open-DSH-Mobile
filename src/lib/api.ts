@@ -299,6 +299,12 @@ export class DshClient {
     return this.get<MessagesResponse>('/session/messages', { sessionId, limit: 200, ...options });
   }
 
+  /** One round-trip placeholder sizes for a screenful of attachment pictures. */
+  attachmentDims(sessionId: string, attachmentIds: string[]) {
+    return this.post<{ ok: boolean; dims: Record<string, { width: number; height: number }> }>('/session/attachment', { sessionId, attachmentIds })
+      .then((response) => response.dims || {});
+  }
+
   getSessionStats(sessionId: string) {
     return this.get<SessionStatsResponse>('/session/stats', { sessionId });
   }
