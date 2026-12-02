@@ -248,6 +248,10 @@ export type SessionProjections = {
     pending?: boolean;
   };
   goal?: GoalProjection;
+  permissionPreset?: string | Record<string, unknown>;
+  permission?: string | Record<string, unknown>;
+  permissions?: string | Record<string, unknown>;
+  sandbox?: string | Record<string, unknown>;
   [key: string]: unknown;
 };
 
@@ -382,6 +386,7 @@ export type SessionsResponse = {
   hasMore?: boolean;
   generatedAt?: number;
   revision?: string;
+  unchanged?: boolean;
 };
 
 export type MessagesResponse = {
@@ -506,4 +511,29 @@ export type ScheduleRecord = {
   lastRunAt?: number | string;
   updatedAt?: string;
   [key: string]: unknown;
+};
+
+export type HostSettingsNamespace = {
+  ns: string;
+  value: Record<string, unknown>;
+  applies?: string;
+  revision?: number;
+  secrets?: unknown[];
+  fields?: unknown[];
+};
+
+export type HostSettingsResponse = {
+  ok: boolean;
+  writable?: boolean;
+  hasDocument?: boolean;
+  namespaces: HostSettingsNamespace[];
+};
+
+export type HostSettingsOp =
+  | { op: 'set'; path: string[]; value: unknown }
+  | { op: 'unset'; path: string[] };
+
+export type HostSettingsMutateResponse = {
+  ok: boolean;
+  namespace: HostSettingsNamespace;
 };

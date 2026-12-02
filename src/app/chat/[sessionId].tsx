@@ -38,6 +38,7 @@ import { WorkspaceDrawer, WorkspaceTreeView } from '@/components/WorkspaceDrawer
 import { QueueDock } from '@/components/QueueDock';
 import { GoalPlanBanner } from '@/components/GoalPlanBanner';
 import { ComposerSuggestions } from '@/components/ComposerSuggestions';
+import { PermissionPresetPopover, PermissionShieldIcon } from '@/components/PermissionPresetPopover';
 import { useHost } from '@/state/host';
 import { usePrefs } from '@/state/prefs';
 import { useTheme } from '@/state/theme';
@@ -66,13 +67,22 @@ import {
   type LiveStepsState,
 } from '@/lib/chat-state';
 import { formatElapsedDuration } from '@/lib/chat-format';
+import {
+  DEFAULT_PERMISSION_PRESETS,
+  extractExplicitSessionPermissionPreset,
+  extractHostPermissionSettings,
+  extractSessionPermissionPreset,
+  permissionPresetLabel,
+  saveDefaultPermissionPreset,
+  type HostPermissionSettings,
+} from '@/lib/permission-presets';
 import { streamSession } from '@/lib/stream';
 import { radii, shadow, type ThemePalette } from '@/theme';
 
 type DraftImage = { id: string; uri: string; data: string; mediaType: string; name?: string };
 type Picker = 'model' | 'actions' | null;
 
-const BUILTIN_COMMAND_NAMES = new Set(['goal', 'plan', 'export']);
+const BUILTIN_COMMAND_NAMES = new Set(['goal', 'plan', 'export', 'permission']);
 
 export default function ChatScreen() {
   const params = useLocalSearchParams<{
@@ -128,6 +138,11 @@ export default function ChatScreen() {
   const [picker, setPicker] = useState<Picker>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [attachSheetOpen, setAttachSheetOpen] = useState(false);
+  const [permissionPopoverOpen, setPermissionPopoverOpen] = useState(false);
+  const [hostPermission, setHostPermission] = useState<HostPermissionSettings | null>(null);
+  const [optimisticPreset, setOptimisticPreset] = useState<{ sessionId: string; presetId: string } | null>(null);
+  const [permissionBusy, setPermissionBusy] = useState(false);
+  const [defaultPermissionBusy, setDefaultPermissionBusy] = useState(false);
   const [showScrollFab, setShowScrollFab] = useState(false);
   const [renameTitle, setRenameTitle] = useState('');
   const [renaming, setRenaming] = useState(false);
@@ -141,6 +156,7 @@ export default function ChatScreen() {
   const nearBottom = useRef(true);
   const requestGeneration = useRef(0);
   const streamCursor = useRef(0);
+  const sessionsRev = useRef('');
 
   const resolvedTitle = session?.title || params.title || '会话';
   const prefsRef = useRef(prefs);
@@ -167,17 +183,18 @@ export default function ChatScreen() {
       const subagentQuery = isSubagent ? { parentSessionId, mode: subagentMode } : {};
       const useIncremental = loadMode === 'incremental' && streamCursor.current > 0;
 
-      const [initialMessageResponse, sessionResponse, statsResponse] = await Promise.all([
+      const [initialMessageResponse, sessionResponse] = await Promise.all([
         client.listMessages(sessionId, {
           ...subagentQuery,
           ...(useIncremental ? { afterSeq: streamCursor.current } : {}),
         }),
         isSubagent
           ? client.getSession(sessionId).then((response) => response.session).catch(() => null)
-          : client.listSessions().then((response) => response.items.find((item) => item.sessionId === sessionId) || null).catch(() => null),
-        !isSubagent
-          ? client.getSessionStats(sessionId).catch(() => null)
-          : Promise.resolve(null),
+          : client.listSessions({ rev: sessionsRev.current }).then((response) => {
+              if (response.unchanged) return null;
+              sessionsRev.current = response.revision || '';
+              return response.items.find((item) => item.sessionId === sessionId) || null;
+            }).catch(() => null),
       ]);
 
       if (generation !== requestGeneration.current) return;
@@ -218,8 +235,15 @@ export default function ChatScreen() {
           setQueueItems([]);
         }
       }
-      if (statsResponse?.projections) {
-        setProjections(statsResponse.projections);
+      if (!isSubagent && (loadMode === 'replace' || incoming.length > 0)) {
+        const statsResponse = await client.getSessionStats(sessionId).catch(() => null);
+        if (generation !== requestGeneration.current) return;
+        if (statsResponse?.projections) {
+          setProjections(statsResponse.projections);
+          if (extractExplicitSessionPermissionPreset(statsResponse.projections)) {
+            setOptimisticPreset((current) => current?.sessionId === sessionId ? null : current);
+          }
+        }
       }
       setError('');
     } catch (cause) {
@@ -284,7 +308,11 @@ export default function ChatScreen() {
             if (payload.type === 'session/projection') {
               if (payload.sessionId && payload.sessionId !== sessionId) return;
               if (payload.values && typeof payload.values === 'object') {
-                setProjections((current) => ({ ...(current || {}), ...(payload.values as SessionProjections) }));
+                const incomingValues = payload.values as SessionProjections;
+                setProjections((current) => ({ ...(current || {}), ...incomingValues }));
+                if (extractExplicitSessionPermissionPreset(incomingValues)) {
+                  setOptimisticPreset((current) => current?.sessionId === sessionId ? null : current);
+                }
               }
               return;
             }
@@ -399,6 +427,9 @@ export default function ChatScreen() {
     client.getCommands(sessionId)
       .then((res) => setCommands(res.items || []))
       .catch(() => setCommands([]));
+    client.getHostSettings()
+      .then((res) => setHostPermission(extractHostPermissionSettings(res)))
+      .catch(() => undefined);
   }, [client, isSubagent, sessionId]);
 
   useEffect(() => {
@@ -470,6 +501,9 @@ export default function ChatScreen() {
     () => commands.filter((cmd) => !BUILTIN_COMMAND_NAMES.has(cmd.name.toLowerCase())),
     [commands],
   );
+  const permissionOptions = hostPermission?.presets ?? DEFAULT_PERMISSION_PRESETS;
+  const sessionPresetOverride = optimisticPreset?.sessionId === sessionId ? optimisticPreset.presetId : undefined;
+  const activePermissionPreset = sessionPresetOverride || extractSessionPermissionPreset(projections, hostPermission?.defaultPreset);
 
   const loadEarlier = async () => {
     if (!client || loadingEarlier || !hasMore || !oldestSeq) return;
@@ -734,6 +768,43 @@ export default function ChatScreen() {
     }
   };
 
+  const chooseSessionPermission = async (presetId: string) => {
+    if (!client || permissionBusy) return;
+    setPermissionPopoverOpen(false);
+    setOptimisticPreset({ sessionId, presetId });
+    setPermissionBusy(true);
+    triggerHaptic('light', prefs.hapticFeedback);
+    try {
+      await client.setSessionPermissionPreset(sessionId, presetId);
+      const stats = await client.getSessionStats(sessionId).catch(() => null);
+      if (stats?.projections) {
+        setProjections(stats.projections);
+        if (extractExplicitSessionPermissionPreset(stats.projections)) {
+          setOptimisticPreset((current) => current?.sessionId === sessionId ? null : current);
+        }
+      }
+    } catch (cause) {
+      setOptimisticPreset((current) => current?.sessionId === sessionId ? null : current);
+      Alert.alert('切换权限失败', cause instanceof Error ? cause.message : '请稍后重试');
+    } finally {
+      setPermissionBusy(false);
+    }
+  };
+
+  const chooseDefaultPermission = async (presetId: string) => {
+    if (!client || defaultPermissionBusy) return;
+    setDefaultPermissionBusy(true);
+    try {
+      const updated = await saveDefaultPermissionPreset(client, hostPermission, presetId);
+      setHostPermission(updated);
+      triggerHaptic('success', prefs.hapticFeedback);
+    } catch (cause) {
+      Alert.alert('更新默认权限失败', cause instanceof Error ? cause.message : '请稍后重试');
+    } finally {
+      setDefaultPermissionBusy(false);
+    }
+  };
+
   if (loading && messages.length === 0) return <LoadingView label="正在打开会话…" />;
 
   const hasPayload = Boolean(input.trim() || images.length > 0 || documents.length > 0);
@@ -773,6 +844,7 @@ export default function ChatScreen() {
             label="更多操作"
             onPress={() => {
               setAttachSheetOpen(false);
+              setPermissionPopoverOpen(false);
               setRenameTitle(resolvedTitle);
               setPicker((current) => current === 'actions' ? null : 'actions');
             }}
@@ -959,6 +1031,7 @@ export default function ChatScreen() {
                   style={({ pressed }) => [styles.plusButton, pressed && styles.plusPressed]}
                   onPress={() => {
                     setPicker(null);
+                    setPermissionPopoverOpen(false);
                     setAttachSheetOpen((prev) => !prev);
                   }}
                   accessibilityLabel="添加内容与指令"
@@ -971,23 +1044,22 @@ export default function ChatScreen() {
                 </Pressable>
               )}
 
-              {running ? (
+              {!isSubagent && (
                 <Pressable
-                  onPress={() => setDeliveryMode((value) => value === 'queue' ? 'steer' : 'queue')}
-                  style={({ pressed }) => [styles.shieldModeButton, pressed && styles.plusPressed]}
-                  accessibilityLabel="切换发送方式"
-                >
-                  <AppIcon name="shield-outline" size={16} color={colors.muted} />
-                  <Text style={styles.shieldModeText}>{deliveryMode === 'queue' ? '排队' : '插话'}</Text>
-                </Pressable>
-              ) : (
-                <Pressable
-                  onPress={() => Alert.alert('端到端加密连接', '局域网端到端加密 · 敏感工具需你手动批准')}
-                  style={styles.shieldIconButton}
+                  onPress={() => {
+                    setPicker(null);
+                    setAttachSheetOpen(false);
+                    setPermissionPopoverOpen((prev) => !prev);
+                  }}
+                  style={({ pressed }) => [styles.shieldIconButton, pressed && styles.plusPressed]}
                   hitSlop={8}
-                  accessibilityLabel="安全状态"
+                  accessibilityLabel="切换权限预设"
                 >
-                  <AppIcon name="shield-outline" size={18} color={colors.muted} />
+                  <PermissionShieldIcon
+                    presetId={activePermissionPreset}
+                    size={19}
+                    color={permissionPopoverOpen ? colors.accentBlue : colors.textSecondary}
+                  />
                 </Pressable>
               )}
 
@@ -996,7 +1068,11 @@ export default function ChatScreen() {
               {!isSubagent && (
                 <Pressable
                   style={styles.inlineModelButton}
-                  onPress={() => setPicker('model')}
+                  onPress={() => {
+                    setPermissionPopoverOpen(false);
+                    setAttachSheetOpen(false);
+                    setPicker('model');
+                  }}
                   disabled={!models.length}
                 >
                   <Text style={styles.inlineModelText} numberOfLines={1}>
@@ -1012,18 +1088,27 @@ export default function ChatScreen() {
               {running ? (
                 <View style={styles.runningActions}>
                   {hasPayload && (
-                    <Pressable
-                      disabled={sending}
-                      onPress={() => void send()}
-                      style={({ pressed }) => [styles.sendMini, pressed && styles.sendPressed]}
-                      accessibilityLabel="发送"
-                    >
-                      {sending ? (
-                        <ActivityIndicator size="small" color="#FFFFFF" />
-                      ) : (
-                        <AppIcon name="arrow-up" size={18} color="#FFFFFF" />
-                      )}
-                    </Pressable>
+                    <>
+                      <Pressable
+                        onPress={() => setDeliveryMode((value) => value === 'queue' ? 'steer' : 'queue')}
+                        style={({ pressed }) => [styles.shieldModeButton, pressed && styles.plusPressed]}
+                        accessibilityLabel="切换发送方式"
+                      >
+                        <Text style={styles.shieldModeText}>{deliveryMode === 'queue' ? '排队' : '插话'}</Text>
+                      </Pressable>
+                      <Pressable
+                        disabled={sending}
+                        onPress={() => void send()}
+                        style={({ pressed }) => [styles.sendMini, pressed && styles.sendPressed]}
+                        accessibilityLabel="发送"
+                      >
+                        {sending ? (
+                          <ActivityIndicator size="small" color="#FFFFFF" />
+                        ) : (
+                          <AppIcon name="arrow-up" size={18} color="#FFFFFF" />
+                        )}
+                      </Pressable>
+                    </>
                   )}
                   <Pressable
                     onPress={() => void stop()}
@@ -1195,6 +1280,21 @@ export default function ChatScreen() {
               )}
 
               <Text style={[styles.popoverSection, { marginTop: 8 }]}>指令</Text>
+              <Pressable
+                style={styles.plusRow}
+                onPress={() => {
+                  setAttachSheetOpen(false);
+                  setPermissionPopoverOpen(true);
+                }}
+              >
+                <PermissionShieldIcon presetId={activePermissionPreset} size={19} color={colors.text} />
+                <Text style={styles.plusRowTitle}>权限</Text>
+                <Text style={styles.plusRowCode}>/permission</Text>
+                <Text style={styles.plusRowHint} numberOfLines={1}>
+                  {permissionPresetLabel(activePermissionPreset, permissionOptions)}
+                </Text>
+              </Pressable>
+
               <Pressable style={styles.plusRow} onPress={() => void exportLog()}>
                 <AppIcon name="download-outline" size={20} color={colors.text} />
                 <Text style={styles.plusRowTitle}>下载日志</Text>
@@ -1211,6 +1311,23 @@ export default function ChatScreen() {
             </ScrollView>
           </View>
         </View>
+      )}
+
+      {!isSubagent && (
+        <PermissionPresetPopover
+          visible={permissionPopoverOpen}
+          options={permissionOptions}
+          currentPresetId={activePermissionPreset}
+          defaultPresetId={hostPermission?.defaultPreset}
+          canEditDefault={hostPermission?.writable ?? false}
+          busy={permissionBusy}
+          defaultBusy={defaultPermissionBusy}
+          splitLayout={splitLayout}
+          bottomOffset={88}
+          onSelectSessionPreset={(presetId) => void chooseSessionPermission(presetId)}
+          onSelectDefaultPreset={(presetId) => void chooseDefaultPermission(presetId)}
+          onClose={() => setPermissionPopoverOpen(false)}
+        />
       )}
 
       {picker === 'actions' && (

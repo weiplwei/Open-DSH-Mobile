@@ -1,27 +1,67 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as Clipboard from 'expo-clipboard';
-import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { File, Paths } from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
+import { Alert, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { AppIcon } from './AppIcon';
 import { MessageImage } from './MessageImage';
 import { highlightCodeLine } from '@/lib/code-highlight';
 import { parseInline, parseMarkdown, type InlineToken, type MarkdownBlock } from '@/lib/markdown';
+import { useHost } from '@/state/host';
 import { useTheme } from '@/state/theme';
 import { monoFont, type ThemePalette } from '@/theme';
 
-function InlineText({ tokens, baseStyle, styles }: { tokens: InlineToken[]; baseStyle?: object; styles: ReturnType<typeof createStyles> }) {
+function InlineText({
+  tokens,
+  baseStyle,
+  styles,
+  onPressFileLink,
+}: {
+  tokens: InlineToken[];
+  baseStyle?: object;
+  styles: ReturnType<typeof createStyles>;
+  onPressFileLink?: (filePath: string, label: string) => void;
+}) {
   return <>{tokens.map((token, index) => {
-    const children = token.children ? <InlineText tokens={token.children} baseStyle={baseStyle} styles={styles} /> : token.text;
+    const children = token.children
+      ? <InlineText tokens={token.children} baseStyle={baseStyle} styles={styles} onPressFileLink={onPressFileLink} />
+      : token.text;
     if (token.type === 'code') return <Text key={index} style={[styles.inlineCode, baseStyle]}>{token.text}</Text>;
     if (token.type === 'bold') return <Text key={index} style={[styles.bold, baseStyle]}>{children}</Text>;
     if (token.type === 'italic') return <Text key={index} style={[styles.italic, baseStyle]}>{children}</Text>;
     if (token.type === 'strike') return <Text key={index} style={[styles.strike, baseStyle]}>{children}</Text>;
     if (token.type === 'link') return <Text key={index} style={[styles.link, baseStyle]} onPress={() => token.url && void Linking.openURL(token.url)}>{children}</Text>;
+    if (token.type === 'fileLink') {
+      return (
+        <Text
+          key={index}
+          style={[styles.fileLink, baseStyle]}
+          onPress={() => token.filePath && onPressFileLink?.(token.filePath, token.text)}
+        >
+          {children}
+        </Text>
+      );
+    }
     return <Text key={index} style={baseStyle}>{token.text}</Text>;
   })}</>;
 }
 
-function RichText({ text, style, styles }: { text: string; style?: object; styles: ReturnType<typeof createStyles> }) {
-  return <Text style={[styles.text, style]}><InlineText tokens={parseInline(text)} styles={styles} /></Text>;
+function RichText({
+  text,
+  style,
+  styles,
+  onPressFileLink,
+}: {
+  text: string;
+  style?: object;
+  styles: ReturnType<typeof createStyles>;
+  onPressFileLink?: (filePath: string, label: string) => void;
+}) {
+  return (
+    <Text style={[styles.text, style]}>
+      <InlineText tokens={parseInline(text)} styles={styles} onPressFileLink={onPressFileLink} />
+    </Text>
+  );
 }
 
 function CodeBlock({ language, text, styles, colors }: { language?: string; text: string; styles: ReturnType<typeof createStyles>; colors: ThemePalette }) {
@@ -84,11 +124,13 @@ function Block({
   sessionId,
   styles,
   colors,
+  onPressFileLink,
 }: {
   block: MarkdownBlock;
   sessionId?: string;
   styles: ReturnType<typeof createStyles>;
   colors: ThemePalette;
+  onPressFileLink?: (filePath: string, label: string) => void;
 }) {
   if (block.type === 'heading') {
     return (
@@ -99,6 +141,7 @@ function Block({
           { fontSize: Math.max(17, 25 - block.level * 1.5), lineHeight: Math.max(25, 34 - block.level * 1.5) },
         ]}
         styles={styles}
+        onPressFileLink={onPressFileLink}
       />
     );
   }
@@ -109,7 +152,7 @@ function Block({
     if (sessionId) {
       return <MessageImage sessionId={sessionId} localImageId={block.localImageId} name={block.alt || '图片'} />;
     }
-    return <RichText text={`[图片: ${block.alt || block.localImageId}]`} styles={styles} />;
+    return <RichText text={`[图片: ${block.alt || block.localImageId}]`} styles={styles} onPressFileLink={onPressFileLink} />;
   }
   if (block.type === 'list') {
     return (
@@ -117,41 +160,74 @@ function Block({
         {block.items.map((item, index) => (
           <View key={index} style={styles.listItem}>
             <Text style={styles.listMarker}>{block.ordered ? `${index + 1}.` : '•'}</Text>
-            <View style={styles.listCopy}><RichText text={item} styles={styles} /></View>
+            <View style={styles.listCopy}><RichText text={item} styles={styles} onPressFileLink={onPressFileLink} /></View>
           </View>
         ))}
       </View>
     );
   }
-  if (block.type === 'quote') return <View style={styles.quote}><RichText text={block.text} style={styles.quoteText} styles={styles} /></View>;
+  if (block.type === 'quote') return <View style={styles.quote}><RichText text={block.text} style={styles.quoteText} styles={styles} onPressFileLink={onPressFileLink} /></View>;
   if (block.type === 'divider') return <View style={styles.divider} />;
   if (block.type === 'table') {
     return (
       <ScrollView horizontal showsHorizontalScrollIndicator style={styles.tableWrap}>
         <View style={styles.table}>
           <View style={[styles.tableRow, styles.tableHeader]}>
-            {block.headers.map((cell, index) => <View key={index} style={styles.tableCell}><RichText text={cell} style={styles.tableHeaderText} styles={styles} /></View>)}
+            {block.headers.map((cell, index) => <View key={index} style={styles.tableCell}><RichText text={cell} style={styles.tableHeaderText} styles={styles} onPressFileLink={onPressFileLink} /></View>)}
           </View>
           {block.rows.map((row, rowIndex) => (
             <View key={rowIndex} style={styles.tableRow}>
-              {row.map((cell, cellIndex) => <View key={cellIndex} style={styles.tableCell}><RichText text={cell} style={styles.tableText} styles={styles} /></View>)}
+              {row.map((cell, cellIndex) => <View key={cellIndex} style={styles.tableCell}><RichText text={cell} style={styles.tableText} styles={styles} onPressFileLink={onPressFileLink} /></View>)}
             </View>
           ))}
         </View>
       </ScrollView>
     );
   }
-  return <RichText text={block.text} styles={styles} />;
+  return <RichText text={block.text} styles={styles} onPressFileLink={onPressFileLink} />;
 }
 
 export const Markdown = memo(function Markdown({ children, sessionId }: { children: string; sessionId?: string }) {
+  const { client } = useHost();
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const blocks = useMemo(() => parseMarkdown(children), [children]);
+
+  const handlePressFileLink = useCallback((filePath: string, label: string) => {
+    const cleanPath = filePath.replace(/#L\d+(?:C\d+)?(?:-L?\d+(?:C\d+)?)?$/i, '');
+    const buttons: { text: string; style?: 'cancel' | 'default' | 'destructive'; onPress?: () => void }[] = [
+      {
+        text: '复制路径',
+        onPress: () => { void Clipboard.setStringAsync(filePath); },
+      },
+    ];
+    if (sessionId && client) {
+      buttons.push({
+        text: '下载 / 分享',
+        onPress: () => {
+          void (async () => {
+            try {
+              const result = await client.downloadSessionFile(sessionId, cleanPath);
+              const rawName = cleanPath.replace(/\\/g, '/').split('/').pop() || 'file';
+              const safeName = rawName.replace(/[^a-zA-Z0-9._-]/g, '_');
+              const target = new File(Paths.cache, `open-dsh-${Date.now()}-${safeName}`);
+              target.write(result.data);
+              await Sharing.shareAsync(target.uri, { mimeType: result.mimeType });
+            } catch (cause) {
+              Alert.alert('下载失败', cause instanceof Error ? cause.message : '请稍后重试');
+            }
+          })();
+        },
+      });
+    }
+    buttons.push({ text: '取消', style: 'cancel' });
+    Alert.alert(label || '工作区文件', filePath, buttons);
+  }, [client, sessionId]);
+
   return (
     <View style={styles.root}>
       {blocks.map((block, index) => (
-        <Block key={index} block={block} sessionId={sessionId} styles={styles} colors={colors} />
+        <Block key={index} block={block} sessionId={sessionId} styles={styles} colors={colors} onPressFileLink={handlePressFileLink} />
       ))}
     </View>
   );
@@ -173,6 +249,7 @@ const createStyles = (colors: ThemePalette) => StyleSheet.create({
     paddingHorizontal: 4,
   },
   link: { color: colors.blue, textDecorationLine: 'underline' },
+  fileLink: { color: colors.blue },
   codeBlock: { backgroundColor: colors.codeBg, borderRadius: 12, borderWidth: 1, borderColor: colors.border, overflow: 'hidden' },
   codeHeader: {
     flexDirection: 'row',

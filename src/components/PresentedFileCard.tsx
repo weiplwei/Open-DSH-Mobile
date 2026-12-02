@@ -2,8 +2,8 @@ import { memo, useMemo, useState } from 'react';
 import * as Sharing from 'expo-sharing';
 import { File, Paths } from 'expo-file-system';
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { AppIcon } from './AppIcon';
-import { fileExtBadge, formatBytesCompact, formatMessageTimestamp } from '@/lib/chat-format';
+import { AppIcon, type IconName } from './AppIcon';
+import { formatBytesCompact, formatMessageTimestamp } from '@/lib/chat-format';
 import { bytesText } from '@/lib/e2ee';
 import type { PresentedFile } from '@/lib/types';
 import { useHost } from '@/state/host';
@@ -17,6 +17,12 @@ function basenameOf(filePath: string): string {
 
 function isPreviewableText(filePath: string): boolean {
   return /\.(md|markdown|txt|json|ts|tsx|js|jsx|py|yml|yaml|css|html|sh|log|xml|csv|toml|ini)$/i.test(filePath);
+}
+
+function fileIconName(filePath: string): IconName {
+  if (/\.(zip|tar|gz|tgz|7z|rar|bz2|xz)$/i.test(filePath)) return 'archive-outline';
+  if (/\.(md|markdown|txt|log|csv)$/i.test(filePath)) return 'document-text';
+  return 'document';
 }
 
 export const PresentedFileCard = memo(function PresentedFileCard({
@@ -35,7 +41,7 @@ export const PresentedFileCard = memo(function PresentedFileCard({
   const [previewing, setPreviewing] = useState(false);
 
   const name = file.title || file.name || basenameOf(file.path);
-  const ext = fileExtBadge(file.path);
+  const iconName = fileIconName(file.path);
   const metaText = [
     formatBytesCompact(file.size),
     formatMessageTimestamp(file.mtime),
@@ -80,33 +86,35 @@ export const PresentedFileCard = memo(function PresentedFileCard({
     <View style={styles.card}>
       <View style={styles.row}>
         <View style={styles.badge}>
-          <AppIcon name="document-outline" size={14} color={colors.accentBlue} />
-          <Text style={styles.badgeText} numberOfLines={1}>{ext}</Text>
+          <AppIcon name={iconName} size={22} color={colors.accentBlue} />
         </View>
         <Pressable style={styles.copy} onPress={() => setExpanded((value) => !value)}>
-          <Text style={styles.title} numberOfLines={1}>{name}</Text>
+          <Text style={styles.title} numberOfLines={1} ellipsizeMode="middle">{name}</Text>
           {!!subtitle && <Text style={styles.subtitle} numberOfLines={1}>{subtitle}</Text>}
         </Pressable>
-        <Pressable
-          style={styles.iconBtn}
-          onPress={() => void downloadAndShare()}
-          hitSlop={8}
-          accessibilityLabel="下载并分享文件"
-        >
-          {downloading ? (
-            <ActivityIndicator size="small" color={colors.accentBlue} />
-          ) : (
-            <AppIcon name="download-outline" size={19} color={colors.textSecondary} />
-          )}
-        </Pressable>
-        <Pressable
-          style={styles.iconBtn}
-          onPress={() => setExpanded((value) => !value)}
-          hitSlop={8}
-          accessibilityLabel={expanded ? '收起详情' : '展开详情'}
-        >
-          <AppIcon name={expanded ? 'chevron-up' : 'chevron-down'} size={18} color={colors.muted} />
-        </Pressable>
+        <View style={styles.actionGroup}>
+          <Pressable
+            style={({ pressed }) => [styles.actionBtn, pressed && styles.actionBtnPressed]}
+            onPress={() => void downloadAndShare()}
+            hitSlop={6}
+            accessibilityLabel="下载并分享文件"
+          >
+            {downloading ? (
+              <ActivityIndicator size="small" color={colors.accentBlue} />
+            ) : (
+              <AppIcon name="download-outline" size={18} color={colors.textSecondary} />
+            )}
+          </Pressable>
+          <View style={styles.actionDivider} />
+          <Pressable
+            style={({ pressed }) => [styles.actionBtn, pressed && styles.actionBtnPressed]}
+            onPress={() => setExpanded((value) => !value)}
+            hitSlop={6}
+            accessibilityLabel={expanded ? '收起详情' : '展开详情'}
+          >
+            <AppIcon name={expanded ? 'chevron-up' : 'chevron-down'} size={17} color={colors.muted} />
+          </Pressable>
+        </View>
       </View>
 
       {expanded && (
@@ -146,19 +154,39 @@ const createStyles = (colors: ThemePalette) => StyleSheet.create({
   },
   row: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   badge: {
-    width: 42,
-    height: 42,
-    borderRadius: 11,
-    backgroundColor: colors.accentBlueMuted,
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    backgroundColor: colors.surfaceRaised,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 1,
   },
-  badgeText: { color: colors.accentBlue, fontSize: 9.5, fontWeight: '700' },
   copy: { flex: 1, minWidth: 0 },
   title: { color: colors.text, fontSize: 14.5, fontWeight: '600' },
   subtitle: { color: colors.muted, fontSize: 12, marginTop: 2 },
-  iconBtn: { width: 30, height: 30, alignItems: 'center', justifyContent: 'center' },
+  actionGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+    overflow: 'hidden',
+  },
+  actionBtn: {
+    width: 34,
+    height: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  actionBtnPressed: {
+    backgroundColor: colors.cardPressed,
+  },
+  actionDivider: {
+    width: StyleSheet.hairlineWidth,
+    height: 18,
+    backgroundColor: colors.border,
+  },
   detail: {
     marginTop: 10,
     paddingTop: 10,

@@ -79,6 +79,8 @@ export function WorkspaceTreeView({
   const [renameText, setRenameText] = useState('');
   const [busy, setBusy] = useState(false);
   const mounted = useRef(true);
+  const sessionsRev = useRef('');
+  const workspacesRev = useRef('');
 
   const load = useCallback(async (refresh = false) => {
     if (!client) return;
@@ -87,12 +89,18 @@ export function WorkspaceTreeView({
     const started = Date.now();
     try {
       const [sessionRes, wsRes] = await Promise.all([
-        client.listSessions(),
-        client.listWorkspaces().catch(() => ({ ok: true, items: [] as WorkspaceItem[] })),
+        client.listSessions({ rev: sessionsRev.current, ...(refresh ? { fresh: true } : {}) }),
+        client.listWorkspaces({ rev: workspacesRev.current }).catch(() => null),
       ]);
       if (!mounted.current) return;
-      setItems((sessionRes.items || []).filter((item) => item.origin !== 'subagent' && !item.parentSessionId));
-      setWorkspaces(wsRes.items || []);
+      if (!sessionRes.unchanged) {
+        sessionsRev.current = sessionRes.revision || '';
+        setItems((sessionRes.items || []).filter((item) => item.origin !== 'subagent' && !item.parentSessionId));
+      }
+      if (wsRes && !wsRes.unchanged && wsRes.items) {
+        workspacesRev.current = wsRes.revision || '';
+        setWorkspaces(wsRes.items);
+      }
       setLatency(Date.now() - started);
     } catch (cause) {
       if (mounted.current) setError(cause instanceof Error ? cause.message : '无法读取会话');

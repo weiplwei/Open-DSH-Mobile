@@ -30,6 +30,9 @@ import type {
   GitLog,
   GitRepo,
   GitStatus,
+  HostSettingsMutateResponse,
+  HostSettingsOp,
+  HostSettingsResponse,
   MessageContentPart,
   MessagesResponse,
   ModelCatalog,
@@ -276,8 +279,11 @@ export class DshClient {
     return wire;
   }
 
-  listSessions() {
-    return this.get<SessionsResponse>('/sessions', { fresh: 1 });
+  listSessions(options: { rev?: string; fresh?: boolean } = {}) {
+    return this.get<SessionsResponse>('/sessions', {
+      ...(options.fresh ? { fresh: 1 } : {}),
+      ...(options.rev ? { rev: options.rev } : {}),
+    });
   }
 
   getSession(sessionId: string) {
@@ -315,7 +321,7 @@ export class DshClient {
     mode?: 'queue' | 'steer';
     modelSelection?: { provider: string; model: string; reasoningEffort?: string };
   } = {}) {
-    return this.post<{ ok: true; accepted: boolean }>('/session/send', {
+    return this.post<{ ok: true; accepted: boolean; handledAs?: string }>('/session/send', {
       sessionId,
       ...(options.content ? { content: options.content } : { text }),
       clientMessageId,
@@ -359,8 +365,11 @@ export class DshClient {
     });
   }
 
-  listWorkspaces() {
-    return this.get<WorkspacesResponse>('/workspaces', { fresh: 1 });
+  listWorkspaces(options: { rev?: string; fresh?: boolean } = {}) {
+    return this.get<WorkspacesResponse>('/workspaces', {
+      ...(options.fresh ? { fresh: 1 } : {}),
+      ...(options.rev ? { rev: options.rev } : {}),
+    });
   }
 
   listAgentPresets() {
@@ -663,5 +672,22 @@ export class DshClient {
 
   setDefaultAgentPreset(agentPreset: string) {
     return this.post<{ ok: true; agentPreset: string }>('/agent-presets/default', { agentPreset });
+  }
+
+  getHostSettings() {
+    return this.get<HostSettingsResponse>('/host-settings');
+  }
+
+  mutateHostSettings(ns: string, ops: HostSettingsOp[], expectedRevision?: number) {
+    return this.post<HostSettingsMutateResponse>('/host-settings/mutate', {
+      ns,
+      ops,
+      ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+    });
+  }
+
+  setSessionPermissionPreset(sessionId: string, presetId: string) {
+    const clientMessageId = `perm-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    return this.sendMessage(sessionId, `/permission ${presetId}`, clientMessageId);
   }
 }

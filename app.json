@@ -2,7 +2,7 @@
   "expo": {
     "name": "Open DSH",
     "slug": "open-dsh-mobile",
-    "version": "0.2.1",
+    "version": "0.2.2",
     "orientation": "portrait",
     "scheme": "opendsh",
     "icon": "./assets/icon.png",
@@ -11,7 +11,7 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "org.opendsh.mobile",
-      "buildNumber": "4",
+      "buildNumber": "5",
       "infoPlist": {
         "NSCameraUsageDescription": "用于扫描电脑上的 DSH 配对二维码。",
         "NSLocalNetworkUsageDescription": "用于直接连接你局域网内已配对的电脑。",
@@ -23,7 +23,7 @@
     },
     "android": {
       "package": "org.opendsh.mobile",
-      "versionCode": 4,
+      "versionCode": 5,
       "adaptiveIcon": {
         "backgroundColor": "#151517",
         "foregroundImage": "./assets/android-icon-foreground.png",

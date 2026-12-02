@@ -30,3 +30,16 @@ test('parses dsh-local-image and dsh://local-image syntax into image blocks', ()
   assert.deepEqual(blocks[1], { type: 'image', alt: '图1', localImageId: 'img-42', width: 800, height: 600 });
   assert.deepEqual(blocks[3], { type: 'image', alt: '图2', localImageId: 'img-99' });
 });
+
+test('parses safe workspace file links including angle-bracketed paths and rejects unsafe schemes', () => {
+  const tokens = parseInline(
+    '源码包：[Open-DSH-Mobile-v0.2.1-source.zip](<release/Open-DSH-Mobile-v0.2.1-source.zip>) 与 [release/HANDOFF.md](release/HANDOFF.md) [x](data:text/html,hi) [y](javascript:alert(1))',
+  );
+  const fileLinks = tokens.filter((token) => token.type === 'fileLink');
+  assert.equal(fileLinks.length, 2);
+  assert.equal(fileLinks[0].text, 'Open-DSH-Mobile-v0.2.1-source.zip');
+  assert.equal(fileLinks[0].filePath, 'release/Open-DSH-Mobile-v0.2.1-source.zip');
+  assert.equal(fileLinks[0].url, undefined);
+  assert.equal(fileLinks[1].filePath, 'release/HANDOFF.md');
+  assert.ok(!tokens.some((token) => token.filePath?.includes('data:') || token.filePath?.includes('javascript:')));
+});

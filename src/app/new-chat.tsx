@@ -10,12 +10,19 @@ import { ErrorBanner } from '@/components/Feedback';
 import { OptionSheet, type OptionItem } from '@/components/Form';
 import { DocumentButton, DocumentChips } from '@/components/DocumentAttachments';
 import { ModelPickerSheet } from '@/components/ModelPickerSheet';
+import { PermissionPresetPopover, PermissionShieldIcon } from '@/components/PermissionPresetPopover';
 import { useHost } from '@/state/host';
 import { usePrefs } from '@/state/prefs';
 import { useTheme } from '@/state/theme';
 import type { AgentPreset, MessageContentPart, ModelCatalog, ModelSelection, WorkspaceItem } from '@/lib/types';
 import { documentPrompt, type UploadedDocument } from '@/lib/attachments';
 import { triggerHaptic } from '@/lib/alerts';
+import {
+  DEFAULT_PERMISSION_PRESETS,
+  extractHostPermissionSettings,
+  saveDefaultPermissionPreset,
+  type HostPermissionSettings,
+} from '@/lib/permission-presets';
 import { radii, shadow, type ThemePalette } from '@/theme';
 
 type Picker = 'workspace' | 'agent' | 'model' | null;
@@ -40,14 +47,24 @@ export default function NewChatScreen() {
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
+  const [hostPermission, setHostPermission] = useState<HostPermissionSettings | null>(null);
+  const [selectedPermissionPreset, setSelectedPermissionPreset] = useState('');
+  const [permissionPopoverOpen, setPermissionPopoverOpen] = useState(false);
+  const [defaultPermissionBusy, setDefaultPermissionBusy] = useState(false);
 
   const load = useCallback(async () => {
     if (!client) return;
     setLoading(true); setError('');
     try {
-      const [workspaceResponse, presetResponse, modelResponse] = await Promise.all([
-        client.listWorkspaces(), client.listAgentPresets(), client.getModels(''),
+      const [workspaceResponse, presetResponse, modelResponse, hostSettingsResponse] = await Promise.all([
+        client.listWorkspaces(),
+        client.listAgentPresets(),
+        client.getModels(''),
+        client.getHostSettings().catch(() => null),
       ]);
+      if (hostSettingsResponse) {
+        setHostPermission(extractHostPermissionSettings(hostSettingsResponse));
+      }
       setWorkspaces(workspaceResponse.items || []);
       setPresets(presetResponse.presets || []);
       setCatalog(modelResponse);
@@ -110,6 +127,23 @@ export default function NewChatScreen() {
     ].slice(0, 4));
   };
 
+  const permissionOptions = hostPermission?.presets ?? DEFAULT_PERMISSION_PRESETS;
+  const activePermissionPreset = selectedPermissionPreset || hostPermission?.defaultPreset || 'workspace-write';
+
+  const chooseDefaultPermission = async (presetId: string) => {
+    if (!client || defaultPermissionBusy) return;
+    setDefaultPermissionBusy(true);
+    try {
+      const updated = await saveDefaultPermissionPreset(client, hostPermission, presetId);
+      setHostPermission(updated);
+      triggerHaptic('success', prefs.hapticFeedback);
+    } catch (cause) {
+      Alert.alert('更新默认权限失败', cause instanceof Error ? cause.message : '请稍后重试');
+    } finally {
+      setDefaultPermissionBusy(false);
+    }
+  };
+
   const start = async () => {
     if (!client || sending || (!text.trim() && images.length === 0 && documents.length === 0)) return;
     triggerHaptic('light', prefs.hapticFeedback);
@@ -121,6 +155,9 @@ export default function NewChatScreen() {
         ...(agentPreset ? { agentPreset } : {}),
       });
       if (selection) await client.selectModel(created.sessionId, selection);
+      if (selectedPermissionPreset && selectedPermissionPreset !== hostPermission?.defaultPreset) {
+        await client.setSessionPermissionPreset(created.sessionId, selectedPermissionPreset).catch(() => undefined);
+      }
       const content: MessageContentPart[] = [
         ...(prompt ? [{ type: 'text', text: prompt }] : []),
         ...images.map((image) => ({ type: 'image', mediaType: image.mediaType, data: image.data, ...(image.name ? { name: image.name } : {}) })),
@@ -220,6 +257,21 @@ export default function NewChatScreen() {
             <View style={styles.composerActions}>
               <IconButton name="image-outline" size={22} onPress={() => void pickImages()} label="添加图片" />
               {client && <DocumentButton client={client} documents={documents} onChange={setDocuments} disabled={sending} />}
+              <Pressable
+                onPress={() => {
+                  setPicker(null);
+                  setPermissionPopoverOpen((prev) => !prev);
+                }}
+                style={({ pressed }) => [styles.shieldIconButton, pressed && styles.shieldPressed]}
+                hitSlop={8}
+                accessibilityLabel="切换权限预设"
+              >
+                <PermissionShieldIcon
+                  presetId={activePermissionPreset}
+                  size={19}
+                  color={permissionPopoverOpen ? colors.accentBlue : colors.textSecondary}
+                />
+              </Pressable>
               <View style={styles.composerSpacer} />
               <Pressable
                 style={styles.inlineModelButton}
@@ -264,6 +316,23 @@ export default function NewChatScreen() {
         onSelectModel={chooseModel}
         onSelectEffort={(reasoningEffort) => setSelection((current) => current ? { ...current, reasoningEffort } : current)}
         onClose={() => setPicker(null)}
+      />
+
+      <PermissionPresetPopover
+        visible={permissionPopoverOpen}
+        options={permissionOptions}
+        currentPresetId={activePermissionPreset}
+        defaultPresetId={hostPermission?.defaultPreset}
+        canEditDefault={hostPermission?.writable ?? false}
+        defaultBusy={defaultPermissionBusy}
+        bottomOffset={68}
+        onSelectSessionPreset={(presetId) => {
+          setSelectedPermissionPreset(presetId);
+          setPermissionPopoverOpen(false);
+          triggerHaptic('light', prefs.hapticFeedback);
+        }}
+        onSelectDefaultPreset={(presetId) => void chooseDefaultPermission(presetId)}
+        onClose={() => setPermissionPopoverOpen(false)}
       />
     </SafeAreaView>
   );
@@ -312,6 +381,8 @@ const createStyles = (colors: ThemePalette) => StyleSheet.create({
   },
   input: { minHeight: 74, maxHeight: 150, color: colors.text, fontSize: 15, lineHeight: 22, padding: 2 },
   composerActions: { flexDirection: 'row', alignItems: 'center', marginTop: 6, gap: 6 },
+  shieldIconButton: { width: 32, height: 34, alignItems: 'center', justifyContent: 'center' },
+  shieldPressed: { opacity: 0.72 },
   composerSpacer: { flex: 1 },
   inlineModelButton: { flexDirection: 'row', alignItems: 'center', gap: 5, maxWidth: '48%', paddingHorizontal: 4, paddingVertical: 4 },
   inlineModelText: { color: colors.text, fontSize: 13.5, fontWeight: '500', flexShrink: 1 },

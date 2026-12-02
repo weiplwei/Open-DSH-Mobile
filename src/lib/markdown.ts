@@ -130,14 +130,34 @@ export function parseMarkdown(source: string): MarkdownBlock[] {
 }
 
 export type InlineToken = {
-  type: 'text' | 'code' | 'bold' | 'italic' | 'strike' | 'link';
+  type: 'text' | 'code' | 'bold' | 'italic' | 'strike' | 'link' | 'fileLink';
   text: string;
   url?: string;
+  filePath?: string;
   children?: InlineToken[];
 };
 
+function stripAngleBrackets(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length > 2 && trimmed.startsWith('<') && trimmed.endsWith('>')) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 function safeLink(value: string): string | undefined {
   return /^https?:\/\/[\w.-]+(?::\d+)?(?:[\/?#][^\s]*)?$/i.test(value) ? value : undefined;
+}
+
+function safeFileLink(value: string): string | undefined {
+  const cleaned = value.trim();
+  if (!cleaned || /[\r\n]/.test(cleaned)) return undefined;
+  const isWindowsDrive = /^[a-zA-Z]:[\\/]/.test(cleaned);
+  if (!isWindowsDrive && /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(cleaned)) return undefined;
+  if (cleaned.includes('/') || cleaned.includes('\\') || /^[\w.-]+\.[a-zA-Z0-9]{1,12}(?:#.*)?$/.test(cleaned)) {
+    return cleaned;
+  }
+  return undefined;
 }
 
 /** Inline parsing uses explicit delimiter searches, not nested/backtracking regular expressions. */
@@ -171,11 +191,20 @@ export function parseInline(source: string, depth = 0): InlineToken[] {
       if (labelEnd > index + 1) {
         const urlEnd = source.indexOf(')', labelEnd + 2);
         if (urlEnd > labelEnd + 2) {
-          const url = safeLink(source.slice(labelEnd + 2, urlEnd));
+          const rawDest = stripAngleBrackets(source.slice(labelEnd + 2, urlEnd));
+          const url = safeLink(rawDest);
           if (url) {
             flush();
             const label = source.slice(index + 1, labelEnd);
             tokens.push({ type: 'link', text: label, url, children: parseInline(label, depth + 1) });
+            index = urlEnd + 1;
+            continue;
+          }
+          const filePath = safeFileLink(rawDest);
+          if (filePath) {
+            flush();
+            const label = source.slice(index + 1, labelEnd);
+            tokens.push({ type: 'fileLink', text: label, filePath, children: parseInline(label, depth + 1) });
             index = urlEnd + 1;
             continue;
           }
